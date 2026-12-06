@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch, sentinel
 from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import InvalidData
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -243,3 +244,132 @@ async def test_form_rejects_http_error(hass: HomeAssistant, aioclient_mock) -> N
 
     assert result["type"] == "form"
     assert result["errors"] == {"base": "cannot_connect"}
+
+
+def _entry(host: str = "192.168.1.100", **options: int) -> MockConfigEntry:
+    """Create a set-up controller entry."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title=f"Roth Touchline ({host})",
+        unique_id=f"{host}:80",
+        version=2,
+        data={
+            CONF_HOST: host,
+            CONF_PORT: 80,
+            CONF_MAX_ZONES: DEFAULT_MAX_ZONES,
+            CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
+        },
+        options=options,
+    )
+
+
+async def test_options_flow(hass: HomeAssistant) -> None:
+    """Polling settings can be changed after setup and default to current ones."""
+    entry = _entry(**{CONF_UPDATE_INTERVAL: 120})
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] == "form"
+    suggested = {
+        str(key): key.description["suggested_value"]
+        for key in result["data_schema"].schema
+    }
+    assert suggested == {
+        CONF_MAX_ZONES: DEFAULT_MAX_ZONES,
+        CONF_UPDATE_INTERVAL: 120,
+    }
+
+    with patch(
+        "custom_components.roth_touchline.async_setup_entry", return_value=True
+    ) as setup:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_MAX_ZONES: 4, CONF_UPDATE_INTERVAL: 600}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] == "create_entry"
+    assert entry.options == {CONF_MAX_ZONES: 4, CONF_UPDATE_INTERVAL: 600}
+    assert len(setup.mock_calls) == 1  # reloaded with the new settings
+
+
+async def test_options_flow_rejects_out_of_range(hass: HomeAssistant) -> None:
+    """Out-of-range polling settings are rejected by the schema."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    with pytest.raises(InvalidData):
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_MAX_ZONES: 4, CONF_UPDATE_INTERVAL: 5}
+        )
+
+
+async def test_reconfigure_changes_address_and_keeps_identity(
+    hass: HomeAssistant,
+) -> None:
+    """A new controller address is stored without changing the unique ID."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["type"] == "form"
+    assert result["step_id"] == "reconfigure"
+
+    with (
+        patch(
+            "custom_components.roth_touchline.config_flow.validate_input",
+            return_value={"title": "Roth Touchline (192.168.1.200)"},
+        ) as validate,
+        patch("custom_components.roth_touchline.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: " 192.168.1.200", CONF_PORT: 8080}
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] == "abort"
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_HOST] == "192.168.1.200"
+    assert entry.data[CONF_PORT] == 8080
+    assert entry.data[CONF_UPDATE_INTERVAL] == DEFAULT_UPDATE_INTERVAL
+    assert entry.unique_id == "192.168.1.100:80"
+    assert entry.title == "Roth Touchline (192.168.1.200)"
+    assert validate.call_args.args[1][CONF_MAX_ZONES] == DEFAULT_MAX_ZONES
+
+
+async def test_reconfigure_cannot_connect(hass: HomeAssistant) -> None:
+    """An unreachable new address keeps the form open with an error."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+
+    with patch(
+        "custom_components.roth_touchline.config_flow.validate_input",
+        side_effect=CannotConnect,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: "192.168.1.200", CONF_PORT: 80}
+        )
+
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert entry.data[CONF_HOST] == "192.168.1.100"
+
+
+async def test_reconfigure_to_other_controller_aborts(hass: HomeAssistant) -> None:
+    """The address of another configured controller cannot be reused."""
+    entry = _entry()
+    entry.add_to_hass(hass)
+    _entry("192.168.1.101").add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+
+    with patch(
+        "custom_components.roth_touchline.config_flow.validate_input"
+    ) as validate:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: "192.168.1.101", CONF_PORT: 80}
+        )
+
+    assert result["type"] == "abort"
+    assert result["reason"] == "already_configured"
+    validate.assert_not_called()

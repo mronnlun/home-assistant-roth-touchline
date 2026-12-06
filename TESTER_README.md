@@ -1,86 +1,75 @@
 # Roth Touchline API Tester
 
-A standalone testing script to verify communication with your Roth Touchline device before installing the Home Assistant integration.
+`tester.py` is a standalone script that talks to a Roth Touchline controller the
+same way the integration does. Use it to check that a controller works before
+installing the integration, or to see what the controller returns when
+something looks wrong.
 
-## Quick Start
+It reuses the integration's protocol code (`xml_parser.py`) for building the
+request and parsing the answer, but doesn't need Home Assistant.
 
-### 1. Install Dependencies
+## Requirements
+
+- Python 3.14 or newer
+- `aiohttp`
+- A copy of this repository (the tester loads
+  `custom_components/roth_touchline/xml_parser.py` from it)
 
 ```bash
 pip install -r tester-requirements.txt
 ```
 
-Or manually:
-```bash
-pip install aiohttp async-timeout
-```
-
-### 2. Run the Tester
+## Usage
 
 ```bash
-python tester.py <your_device_ip> [port] [max_zones]
+python tester.py <ip_address> [port] [max_zones]
 ```
+
+| Argument | Default | Description |
+| --- | --- | --- |
+| `ip_address` | – | IP address or host name of the controller |
+| `port` | 80 | HTTP port |
+| `max_zones` | 10 | Zones `G0` up to this number are requested (1–20) |
 
 Examples:
+
 ```bash
 python tester.py 192.168.0.104
-python tester.py 192.168.1.100 80
-python tester.py 192.168.1.100 80 10
+python tester.py 192.168.0.104 80 12
 ```
 
-### Parameters
+The exit code is 0 when the controller answered and 1 otherwise.
 
-- `<your_device_ip>` - IP address of your Roth Touchline device (required)
-- `[port]` - Port number (optional, defaults to 80)
-- `[max_zones]` - Maximum number of zones to test (optional, defaults to 7, range: 1-20)
+## What it does
 
-## What It Does
+1. Opens `http://<ip_address>:<port>/` to check that the controller is reachable.
+2. Sends the same XML request and headers as the integration to
+   `/cgi-bin/ILRReadValues.cgi`.
+3. Prints the response status, headers and the raw XML.
+4. Parses the values with the integration's parser and converts temperatures
+   (hundredths of a degree) to °C.
+5. Lists the zones the integration would create sensors for.
 
-The tester will:
-
-1. **Test Basic Connection** - Verify your device is reachable
-2. **Send XML Request** - Use the exact same XML format as the integration
-3. **Display Raw Response** - Show you exactly what your device returns
-4. **Parse Response** - Attempt to extract temperature data using the integration's parser
-5. **Show Zone Information** - Display detected rooms and their temperatures
-
-## Example Output
+## Example output
 
 ```
 🏠 Roth Touchline API Tester
 ==================================================
 Target device: 192.168.0.104:80
-Max zones: 7
-Timestamp: 2025-07-25 14:30:00
+Max zones: 10
 
 🔗 Testing basic connection to http://192.168.0.104:80...
-   ✅ Basic connection successful (Status: 200)
+   ✅ Connected successfully (status 200)
 
 📡 Testing XML API at http://192.168.0.104:80/cgi-bin/ILRReadValues.cgi
-📤 Sending XML request:
-   <body><item_list><i><n>G0.RaumTemp</n></i><i><n>G0.SollTemp</n></i>...</item_list></body>
-
 📊 Response Status: 200
-📋 Response Headers:
-   Content-Type: text/xml
-   Content-Length: 1234
-
 ✅ Response received (1234 characters)
 
-🔍 Analyzing XML response...
-============================================================
-RAW RESPONSE:
-[Your device's actual XML response will be shown here]
-============================================================
-
 📊 Parsing with integration's XML parser...
-✅ Successfully parsed 21 values:
-   G0.RaumTemp: 2150 (raw) → 21.5°C (processed)
-   G0.SollTemp: 2200 (raw) → 22.0°C (processed)
+✅ Successfully parsed 31 values:
+   G0.RaumTemp: 2150 → 21.5°C
+   G0.SollTemp: 2200 → 22.0°C
    G0.name: Living Room
-   G1.RaumTemp: 1980 (raw) → 19.8°C (processed)
-   G1.SollTemp: 2000 (raw) → 20.0°C (processed)
-   G1.name: Bedroom
    ...
 
 🏠 Extracting zone information...
@@ -88,65 +77,26 @@ RAW RESPONSE:
    Zone G0 (Living Room):
      Current temp: 21.5°C
      Target temp:  22.0°C
-   Zone G1 (Bedroom):
-     Current temp: 19.8°C
-     Target temp:  20.0°C
-   Zone G2 (Kitchen):
-     Current temp: 23.1°C
-     Target temp:  23.0°C
+   ...
 
 ✅ Test completed successfully!
 ```
 
 ## Troubleshooting
 
-### Connection Issues
+**Connection errors or timeouts**
 
-If you get connection errors:
+- Check the IP address and that `http://<ip_address>` opens in a browser.
+- Make sure the computer is on the same network as the controller and that no
+  firewall blocks it.
 
-1. **Check IP Address** - Make sure the IP is correct
-2. **Check Network** - Ensure your computer can reach the device
-3. **Check Firewall** - Temporarily disable firewall to test
-4. **Try Browser** - Visit `http://your_device_ip` in a web browser
+**"No values parsed" or "No zones detected"**
 
-### Dependency Issues
+The controller answered in an unexpected format. Copy the *RAW RESPONSE*
+section and open an
+[issue](https://github.com/mronnlun/home-assistant-roth-touchline/issues) with
+it so the parser can be extended.
 
-If you get import errors:
-```bash
-pip install --upgrade pip
-pip install aiohttp async-timeout
-```
+**`SyntaxError` when starting**
 
-### XML Parsing Issues
-
-If the parser shows "No values parsed":
-
-1. The response format may be different than expected
-2. Check the "RAW RESPONSE" section to see what your device actually returns
-3. Share this output so the parser can be updated
-
-## Using Results for Integration
-
-Once you get a successful response:
-
-1. **Note the Zone IDs** - These will be your entity names in Home Assistant
-2. **Verify Temperature Values** - Make sure they match your physical thermostats
-3. **Check Room Names** - These will be used for entity naming
-4. **Share Response Format** - If parsing fails, share the raw response for parser updates
-
-## Command Line Options
-
-```bash
-python tester.py <ip_address> [port]
-```
-
-- `ip_address` - Required: IP address of your Roth Touchline device
-- `port` - Optional: Port number (default: 80)
-
-## Integration with VS Code
-
-If you're using VS Code, you can run this directly in the terminal:
-
-1. Open terminal in VS Code (Ctrl+`)
-2. Navigate to the project folder
-3. Run: `python tester.py YOUR_IP_ADDRESS`
+The script needs Python 3.14 or newer.

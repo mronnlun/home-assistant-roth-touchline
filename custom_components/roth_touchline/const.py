@@ -1,5 +1,12 @@
 """Constants for the Roth Touchline integration."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+
 DOMAIN = "roth_touchline"
 
 # Bump together with a migration step in async_migrate_entry
@@ -27,3 +34,14 @@ MODEL = "Touchline"
 def controller_unique_id(host: str, port: int) -> str:
     """Return the config entry unique ID that identifies one controller."""
     return f"{host.strip().lower()}:{port}"
+
+
+_SETTING_DEFAULTS: dict[str, Any] = {
+    CONF_MAX_ZONES: DEFAULT_MAX_ZONES,
+    CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
+}
+
+
+def entry_setting(entry: ConfigEntry, key: str) -> Any:
+    """Return a polling setting: options override the values from initial setup."""
+    return entry.options.get(key, entry.data.get(key, _SETTING_DEFAULTS[key]))
