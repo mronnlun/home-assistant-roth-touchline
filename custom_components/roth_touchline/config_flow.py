@@ -11,7 +11,7 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-import voluptuous as vol
+import probatio
 
 from .const import (
     CONF_MAX_ZONES,
@@ -25,16 +25,16 @@ from .hub import RothTouchlineHub
 
 _LOGGER = logging.getLogger(__name__)
 
-STEP_USER_DATA_SCHEMA = vol.Schema(
+STEP_USER_DATA_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_HOST): str,
-        vol.Optional(CONF_PORT, default=DEFAULT_PORT): int,
-        vol.Optional(CONF_MAX_ZONES, default=DEFAULT_MAX_ZONES): vol.All(
-            int, vol.Range(min=1, max=20)
+        probatio.Required(CONF_HOST): str,
+        probatio.Optional(CONF_PORT, default=DEFAULT_PORT): int,
+        probatio.Optional(CONF_MAX_ZONES, default=DEFAULT_MAX_ZONES): probatio.All(
+            int, probatio.Range(min=1, max=20)
         ),
-        vol.Optional(CONF_UPDATE_INTERVAL, default=DEFAULT_UPDATE_INTERVAL): vol.All(
-            int, vol.Range(min=30, max=3600)
-        ),
+        probatio.Optional(
+            CONF_UPDATE_INTERVAL, default=DEFAULT_UPDATE_INTERVAL
+        ): probatio.All(int, probatio.Range(min=30, max=3600)),
     }
 )
 
