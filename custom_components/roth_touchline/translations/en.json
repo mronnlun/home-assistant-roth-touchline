@@ -13,8 +13,20 @@
         "data_description": {
           "host": "IP address or host name of the Touchline controller.",
           "port": "HTTP port of the controller. Usually 80.",
-          "max_zones": "Zones G0 up to this number are polled (1-20). Zones that don't report are ignored.",
+          "max_zones": "How many zones to poll, starting at G0 (1-20). With 10, zones G0 to G9 are polled. Zones that don't report are ignored.",
           "update_interval": "How often temperatures are read, between 30 and 3600 seconds. Default is 300 (5 minutes)."
+        }
+      },
+      "reconfigure": {
+        "title": "Change controller address",
+        "description": "Update the address if the controller's IP address or port changed. Entities and their history are kept.",
+        "data": {
+          "host": "Host",
+          "port": "Port"
+        },
+        "data_description": {
+          "host": "IP address or host name of the Touchline controller.",
+          "port": "HTTP port of the controller. Usually 80."
         }
       }
     },
@@ -23,7 +35,8 @@
       "unknown": "Unexpected error"
     },
     "abort": {
-      "already_configured": "Device is already configured"
+      "already_configured": "Device is already configured",
+      "reconfigure_successful": "Re-configuration was successful"
     }
   },
   "entity": {
@@ -36,6 +49,22 @@
       },
       "last_seen": {
         "name": "Last seen"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Polling settings",
+        "description": "Saving reloads the integration with the new settings.",
+        "data": {
+          "max_zones": "Maximum number of zones",
+          "update_interval": "Update interval (seconds)"
+        },
+        "data_description": {
+          "max_zones": "How many zones to poll, starting at G0 (1-20). With 10, zones G0 to G9 are polled. Zones that don't report are ignored.",
+          "update_interval": "How often temperatures are read, between 30 and 3600 seconds. Default is 300 (5 minutes)."
+        }
       }
     }
   }

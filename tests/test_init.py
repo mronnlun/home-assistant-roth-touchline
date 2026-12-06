@@ -9,7 +9,10 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.roth_touchline import async_migrate_entry
+from custom_components.roth_touchline import (
+    async_migrate_entry,
+    async_remove_config_entry_device,
+)
 from custom_components.roth_touchline.const import (
     CONF_MAX_ZONES,
     CONF_UPDATE_INTERVAL,
@@ -226,3 +229,62 @@ async def test_version_one_entry_upgrade_keeps_entity(hass: HomeAssistant) -> No
         if entity.unique_id.endswith("_current_temperature")
     ]
     assert len(current_temperature_entities) == 1
+
+
+async def test_options_override_initial_settings(hass: HomeAssistant) -> None:
+    """Saved options take precedence over the values entered during setup."""
+    entry = _config_entry("192.0.2.1")
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_MAX_ZONES: 3, CONF_UPDATE_INTERVAL: 60}
+    )
+
+    with patch("custom_components.roth_touchline.RothTouchlineHub") as hub_class:
+        hub_class.return_value.get_zone_data = AsyncMock(return_value=ZONE_DATA)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert hub_class.call_args.args[3] == 3
+    assert entry.runtime_data.update_interval.total_seconds() == 60
+
+
+async def test_only_stale_zone_devices_can_be_removed(hass: HomeAssistant) -> None:
+    """A zone device can be deleted once the controller stops reporting it."""
+    entry = _config_entry("192.0.2.1")
+    await _setup_entry(hass, entry)
+    device_registry = dr.async_get(hass)
+    active = device_registry.async_get_device_by_identifier(
+        (DOMAIN, "192.0.2.1:80_G0"), entry.entry_id
+    )
+    stale = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "192.0.2.1:80_G5")}
+    )
+
+    assert active is not None
+    assert not await async_remove_config_entry_device(hass, entry, active)
+    assert await async_remove_config_entry_device(hass, entry, stale)
+
+
+async def test_zone_missing_one_poll_is_protected(hass: HomeAssistant) -> None:
+    """A zone that reported since loading can't be deleted after one missed poll."""
+    entry = _config_entry("192.0.2.1")
+    hub = await _setup_entry(hass, entry)
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, "192.0.2.1:80_G0"), entry.entry_id
+    )
+
+    hub.get_zone_data.return_value = {}
+    await entry.runtime_data.async_refresh()
+
+    assert not await async_remove_config_entry_device(hass, entry, device)
+
+
+async def test_device_removal_when_not_loaded(hass: HomeAssistant) -> None:
+    """Devices of an entry that never loaded can be removed without errors."""
+    entry = _config_entry("192.0.2.1")
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "192.0.2.1:80_G0")}
+    )
+
+    assert await async_remove_config_entry_device(hass, entry, device)

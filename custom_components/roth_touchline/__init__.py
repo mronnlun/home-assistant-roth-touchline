@@ -14,11 +14,10 @@ from .const import (
     CONF_MAX_ZONES,
     CONF_UPDATE_INTERVAL,
     CONFIG_ENTRY_VERSION,
-    DEFAULT_MAX_ZONES,
     DEFAULT_PORT,
-    DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
     controller_unique_id,
+    entry_setting,
 )
 from .coordinator import RothTouchlineConfigEntry, RothTouchlineDataUpdateCoordinator
 from .hub import RothTouchlineHub
@@ -36,15 +35,13 @@ async def async_setup_entry(
         async_get_clientsession(hass),
         entry.data[CONF_HOST].strip(),
         entry.data.get(CONF_PORT, DEFAULT_PORT),
-        entry.data.get(CONF_MAX_ZONES, DEFAULT_MAX_ZONES),
+        entry_setting(entry, CONF_MAX_ZONES),
     )
     coordinator = RothTouchlineDataUpdateCoordinator(
         hass,
         entry,
         hub,
-        timedelta(
-            seconds=entry.data.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
-        ),
+        timedelta(seconds=entry_setting(entry, CONF_UPDATE_INTERVAL)),
     )
     await coordinator.async_config_entry_first_refresh()
 
@@ -58,6 +55,28 @@ async def async_unload_entry(
 ) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant,  # pylint: disable=unused-argument
+    entry: RothTouchlineConfigEntry,
+    device_entry: dr.DeviceEntry,
+) -> bool:
+    """Allow deleting a zone device the controller hasn't reported since loading.
+
+    Zones that reported at any time since the entry was loaded are protected,
+    even if they missed the latest poll: the sensor platform would not recreate
+    their entities until the next reload.
+    """
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is None:
+        # Not loaded: any zone still reported gets its device back on setup.
+        return True
+    controller_id = entry.unique_id or entry.entry_id
+    reported = {
+        (DOMAIN, f"{controller_id}_{zone_id}") for zone_id in coordinator.last_seen
+    }
+    return not device_entry.identifiers & reported
 
 
 async def async_migrate_entry(
