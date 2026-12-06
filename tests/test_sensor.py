@@ -60,7 +60,9 @@ def hub_fixture() -> AsyncMock:
 
 @pytest.fixture(name="entry")
 async def entry_fixture(
-    hass: HomeAssistant, hub: AsyncMock  # pylint: disable=unused-argument
+    hass: HomeAssistant,
+    enable_custom_integrations: None,  # pylint: disable=unused-argument
+    hub: AsyncMock,  # pylint: disable=unused-argument
 ) -> MockConfigEntry:
     """Set up one controller with the patched hub."""
     entry = MockConfigEntry(
@@ -116,8 +118,8 @@ async def test_device_is_named_after_zone(
     hass: HomeAssistant, entry: MockConfigEntry
 ) -> None:
     """Each zone is a device named after the room configured on the controller."""
-    device = dr.async_get(hass).async_get_device(
-        identifiers={(DOMAIN, f"{entry.unique_id}_G0")}
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, f"{entry.unique_id}_G0"), entry.entry_id
     )
     assert device is not None
     assert device.name == "Roth Touchline Living room"
