@@ -123,6 +123,10 @@ class RothTouchlineConfigFlow(ConfigFlow, domain=DOMAIN):
                 controller_unique_id(user_input[CONF_HOST], user_input[CONF_PORT])
             )
             self._abort_if_unique_id_configured()
+            # A reconfigured entry keeps its original unique ID, so also compare
+            # against the addresses entries currently use.
+            if self._address_in_use(user_input):
+                return self.async_abort(reason="already_configured")
 
             if info := await _async_validate(self.hass, user_input, errors):
                 return self.async_create_entry(title=info["title"], data=user_input)
@@ -148,21 +152,18 @@ class RothTouchlineConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             user_input = _strip_host(user_input)
-            new_id = controller_unique_id(user_input[CONF_HOST], user_input[CONF_PORT])
-            for other in self._async_current_entries(include_ignore=False):
-                if other.entry_id != entry.entry_id and new_id in (
-                    other.unique_id,
-                    controller_unique_id(
-                        other.data[CONF_HOST], other.data.get(CONF_PORT, DEFAULT_PORT)
-                    ),
-                ):
-                    return self.async_abort(reason="already_configured")
+            if self._address_in_use(user_input, exclude=entry):
+                return self.async_abort(reason="already_configured")
 
             validation_input = {
                 **user_input,
                 CONF_MAX_ZONES: entry_setting(entry, CONF_MAX_ZONES),
             }
             if info := await _async_validate(self.hass, validation_input, errors):
+                # Check again: another flow may have claimed the address while
+                # this one waited for the controller.
+                if self._address_in_use(user_input, exclude=entry):
+                    return self.async_abort(reason="already_configured")
                 return self.async_update_reload_and_abort(
                     entry, title=info["title"], data_updates=user_input
                 )
@@ -173,6 +174,21 @@ class RothTouchlineConfigFlow(ConfigFlow, domain=DOMAIN):
                 STEP_RECONFIGURE_DATA_SCHEMA, user_input or entry.data
             ),
             errors=errors,
+        )
+
+    @callback
+    def _address_in_use(
+        self, user_input: dict[str, Any], exclude: ConfigEntry | None = None
+    ) -> bool:
+        """Return True if another entry currently polls this host and port."""
+        address = controller_unique_id(user_input[CONF_HOST], user_input[CONF_PORT])
+        return any(
+            controller_unique_id(
+                other.data[CONF_HOST], other.data.get(CONF_PORT, DEFAULT_PORT)
+            )
+            == address
+            for other in self._async_current_entries(include_ignore=False)
+            if other is not exclude and CONF_HOST in other.data
         )
 
 

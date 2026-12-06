@@ -13,7 +13,7 @@
         "data_description": {
           "host": "IP address or host name of the Touchline controller.",
           "port": "HTTP port of the controller. Usually 80.",
-          "max_zones": "Zones G0 up to this number are polled (1-20). Zones that don't report are ignored.",
+          "max_zones": "How many zones to poll, starting at G0 (1-20). With 10, zones G0 to G9 are polled. Zones that don't report are ignored.",
           "update_interval": "How often temperatures are read, between 30 and 3600 seconds. Default is 300 (5 minutes)."
         }
       },
@@ -62,7 +62,7 @@
           "update_interval": "Update interval (seconds)"
         },
         "data_description": {
-          "max_zones": "Zones G0 up to this number are polled (1-20). Zones that don't report are ignored.",
+          "max_zones": "How many zones to poll, starting at G0 (1-20). With 10, zones G0 to G9 are polled. Zones that don't report are ignored.",
           "update_interval": "How often temperatures are read, between 30 and 3600 seconds. Default is 300 (5 minutes)."
         }
       }

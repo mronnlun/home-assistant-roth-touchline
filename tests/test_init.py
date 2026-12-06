@@ -263,3 +263,28 @@ async def test_only_stale_zone_devices_can_be_removed(hass: HomeAssistant) -> No
     assert active is not None
     assert not await async_remove_config_entry_device(hass, entry, active)
     assert await async_remove_config_entry_device(hass, entry, stale)
+
+
+async def test_zone_missing_one_poll_is_protected(hass: HomeAssistant) -> None:
+    """A zone that reported since loading can't be deleted after one missed poll."""
+    entry = _config_entry("192.0.2.1")
+    hub = await _setup_entry(hass, entry)
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, "192.0.2.1:80_G0"), entry.entry_id
+    )
+
+    hub.get_zone_data.return_value = {}
+    await entry.runtime_data.async_refresh()
+
+    assert not await async_remove_config_entry_device(hass, entry, device)
+
+
+async def test_device_removal_when_not_loaded(hass: HomeAssistant) -> None:
+    """Devices of an entry that never loaded can be removed without errors."""
+    entry = _config_entry("192.0.2.1")
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "192.0.2.1:80_G0")}
+    )
+
+    assert await async_remove_config_entry_device(hass, entry, device)

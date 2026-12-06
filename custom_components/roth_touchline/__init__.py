@@ -62,10 +62,19 @@ async def async_remove_config_entry_device(
     entry: RothTouchlineConfigEntry,
     device_entry: dr.DeviceEntry,
 ) -> bool:
-    """Allow deleting a zone device once the controller no longer reports it."""
+    """Allow deleting a zone device the controller hasn't reported since loading.
+
+    Zones that reported at any time since the entry was loaded are protected,
+    even if they missed the latest poll: the sensor platform would not recreate
+    their entities until the next reload.
+    """
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is None:
+        # Not loaded: any zone still reported gets its device back on setup.
+        return True
     controller_id = entry.unique_id or entry.entry_id
     reported = {
-        (DOMAIN, f"{controller_id}_{zone_id}") for zone_id in entry.runtime_data.data
+        (DOMAIN, f"{controller_id}_{zone_id}") for zone_id in coordinator.last_seen
     }
     return not device_entry.identifiers & reported
 

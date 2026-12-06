@@ -49,7 +49,7 @@ controller over your local network and never changes any settings on it.
    | --- | --- | --- |
    | Host | – | IP address or host name of the controller |
    | Port | 80 | HTTP port of the controller |
-   | Maximum number of zones | 10 | Zones `G0` up to this number are polled (1–20). Zones that don't report are ignored. |
+   | Maximum number of zones | 10 | How many zones to poll, starting at `G0` (1–20). The default polls `G0`–`G9`. Zones that don't report are ignored. |
    | Update interval (seconds) | 300 | How often values are read (30–3600) |
 
 The integration checks that the host answers like a Touchline controller before
@@ -97,11 +97,14 @@ Every sensor also has two attributes: `zone_id` (for example `G0`) and
 
 - If the controller can't be reached, the temperature sensors become
   *unavailable*. *Last seen* stays available and keeps showing the last
-  contact, so you can see how long a room has been silent.
+  contact, so you can see how long a room has been silent. This is kept in
+  memory: after a restart or reload, a room that is still silent shows as
+  unavailable until it reports again.
 - If the controller stops reporting one room, only that room's temperature
   sensors become unavailable.
-- A room that the controller no longer reports can be deleted from its device
-  page.
+- A room that hasn't reported since Home Assistant started (or the
+  integration was reloaded) can be deleted from its device page. Lower
+  *Maximum number of zones* first if the room is within the polled range.
 
 ### History and statistics
 
@@ -118,12 +121,13 @@ automation:
     triggers:
       - trigger: numeric_state
         entity_id: sensor.roth_touchline_bedroom_current_temperature
-        below: 18
+        below: 18  # in the sensor's unit: °C, or °F on an imperial system
     actions:
       - action: notify.mobile_app_phone
         data:
           message: >-
-            Bedroom is {{ states('sensor.roth_touchline_bedroom_current_temperature') }} °C
+            Bedroom is
+            {{ states('sensor.roth_touchline_bedroom_current_temperature', with_unit=True) }}
 ```
 
 ## Troubleshooting
@@ -138,7 +142,7 @@ automation:
 **Rooms or sensors are missing**
 
 - Raise *Maximum number of zones* under **Configure** if the controller has
-  more rooms than the current setting.
+  more rooms than the current setting. With 10, zones `G0` to `G9` are polled.
 - Rooms that report no values at all are skipped.
 
 **Debug logging**
@@ -152,7 +156,8 @@ logger:
     custom_components.roth_touchline: debug
 ```
 
-The debug log includes the start of every controller response.
+The debug log includes the start of every response that the controller
+returned successfully, and the reason for every failed poll.
 
 ## How it works
 
@@ -166,7 +171,8 @@ values it wants:
     <i><n>G0.RaumTemp</n></i>
     <i><n>G0.SollTemp</n></i>
     <i><n>G0.name</n></i>
-    <!-- … the same three items for G1 up to the configured number of zones -->
+    <!-- … the same three items for each further zone -->
+    <i><n>R0.SystemStatus</n></i>
   </item_list>
 </body>
 ```
@@ -180,8 +186,9 @@ sends, including `User-Agent: SpiderControl/1.0 (iniNet-Solutions GmbH)`. The
 full set is defined in
 [`xml_parser.py`](custom_components/roth_touchline/xml_parser.py).
 
-During setup the integration also asks for `R0.SystemStatus` to recognise a
-Touchline controller.
+`R0.SystemStatus` is not used for any sensor. It is requested so that a
+controller without any reporting zones still gives a valid answer, and during
+setup it helps recognise a Touchline controller.
 
 ## Contributing
 

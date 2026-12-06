@@ -128,8 +128,8 @@ class RothTouchlineTester:
             print(f"❌ Unexpected error: {err}")
             return None
 
-    def analyze_response(self, response_text: str) -> dict:
-        """Analyze and parse the XML response."""
+    def analyze_response(self, response_text: str) -> bool:
+        """Print the response and return True if the integration would accept it."""
         print("🔍 Analyzing XML response...")
         print("=" * 60)
         print("RAW RESPONSE:")
@@ -139,31 +139,31 @@ class RothTouchlineTester:
 
         # Try to parse using our integration's parser
         print("📊 Parsing with integration's XML parser...")
-        values = RothTouchlineXMLParser.parse_values_response(response_text)
+        try:
+            values = RothTouchlineXMLParser.parse_values_response(response_text)
+        except protocol.RothTouchlineParseError as err:
+            print(f"❌ Could not parse the response: {err}")
+            return False
 
-        if values:
-            print(f"✅ Successfully parsed {len(values)} values:")
-            for key, value in values.items():
-                # Show if this is a temperature value that will be processed
-                if key.endswith(".RaumTemp") or key.endswith(".SollTemp"):
-                    try:
-                        processed_temp = float(value) / 100.0
-                        print(f"   {key}: {value} → {processed_temp:.1f}°C")
-                    except ValueError, TypeError:
-                        print(f"   {key}: {value}")
-                else:
+        print(f"✅ Successfully parsed {len(values)} values:")
+        for key, value in values.items():
+            if key.endswith((".RaumTemp", ".SollTemp")):
+                try:
+                    print(f"   {key}: {value} → {float(value) / 100.0:.1f}°C")
+                except ValueError:
                     print(f"   {key}: {value}")
-        else:
-            print(
-                "❌ No values parsed - response format may be different than expected"
-            )
-
+            else:
+                print(f"   {key}: {value}")
         print()
 
-        # Try to extract zone information
+        # The integration accepts a controller whose answer contains zone or
+        # system values; anything else is rejected during setup.
+        if not any(key.startswith(("G", "R0.")) for key in values):
+            print("❌ The response contains no Roth Touchline values")
+            return False
+
         print("🏠 Extracting zone information...")
         zones = RothTouchlineXMLParser.extract_all_zone_data(values, self.max_zones)
-
         if zones:
             print(f"✅ Found {len(zones)} zones:")
             for zone in zones.values():
@@ -171,9 +171,11 @@ class RothTouchlineTester:
                 print(f"     Current temp: {zone.current_temperature}°C")
                 print(f"     Target temp:  {zone.target_temperature}°C")
         else:
-            print("❌ No zones detected")
-
-        return values
+            print(
+                "⚠️  No zones reported. The controller answered, but no room "
+                f"G0-G{self.max_zones - 1} has values."
+            )
+        return True
 
     async def run_complete_test(self) -> bool:
         """Run the complete test sequence."""
@@ -199,8 +201,10 @@ class RothTouchlineTester:
 
         print()
 
-        # Analyze response
-        self.analyze_response(response)
+        if not self.analyze_response(response):
+            print()
+            print("❌ The integration would not accept this controller")
+            return False
 
         print()
         print("✅ Test completed successfully!")

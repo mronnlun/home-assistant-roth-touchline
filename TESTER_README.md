@@ -10,7 +10,7 @@ request and parsing the answer, but doesn't need Home Assistant.
 
 ## Requirements
 
-- Python 3.14 or newer
+- Python 3.11 or newer
 - `aiohttp`
 - A copy of this repository (the tester loads
   `custom_components/roth_touchline/xml_parser.py` from it)
@@ -29,7 +29,7 @@ python tester.py <ip_address> [port] [max_zones]
 | --- | --- | --- |
 | `ip_address` | – | IP address or host name of the controller |
 | `port` | 80 | HTTP port |
-| `max_zones` | 10 | Zones `G0` up to this number are requested (1–20) |
+| `max_zones` | 10 | How many zones to request, starting at `G0` (1–20); 10 means `G0`–`G9` |
 
 Examples:
 
@@ -38,7 +38,8 @@ python tester.py 192.168.0.104
 python tester.py 192.168.0.104 80 12
 ```
 
-The exit code is 0 when the controller answered and 1 otherwise.
+The exit code is 0 when the controller answered with values the integration
+would accept (the same check as during setup), and 1 otherwise.
 
 ## What it does
 
@@ -90,13 +91,15 @@ Max zones: 10
 - Make sure the computer is on the same network as the controller and that no
   firewall blocks it.
 
-**"No values parsed" or "No zones detected"**
+**"Could not parse the response" or "The response contains no Roth Touchline
+values"**
 
 The controller answered in an unexpected format. Copy the *RAW RESPONSE*
 section and open an
 [issue](https://github.com/mronnlun/home-assistant-roth-touchline/issues) with
 it so the parser can be extended.
 
-**`SyntaxError` when starting**
+**"No zones reported"**
 
-The script needs Python 3.14 or newer.
+The controller answered correctly, but none of the requested zones has
+values. Check that rooms are set up on the controller, or raise `max_zones`.
