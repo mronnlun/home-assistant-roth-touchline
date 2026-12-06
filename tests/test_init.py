@@ -192,3 +192,37 @@ async def test_newer_entry_version_is_refused(hass: HomeAssistant) -> None:
 
     assert not await async_migrate_entry(hass, entry)
     assert entry.version == 3
+
+
+async def test_version_one_entry_upgrade_keeps_entity(hass: HomeAssistant) -> None:
+    """After upgrading, the existing entity (and its history) keeps reporting."""
+    entry = _config_entry("192.0.2.1", version=1)
+    entry.add_to_hass(hass)
+    entity_registry = er.async_get(hass)
+    legacy_entity = entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{DOMAIN}_G0_current_temperature",
+        config_entry=entry,
+        suggested_object_id="roth_touchline_living_room_current_temperature",
+    )
+
+    with patch("custom_components.roth_touchline.RothTouchlineHub") as hub_class:
+        hub_class.return_value.get_zone_data = AsyncMock(return_value=ZONE_DATA)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.version == 2
+    migrated = entity_registry.async_get(legacy_entity.entity_id)
+    assert migrated is not None
+    assert migrated.id == legacy_entity.id
+    assert migrated.unique_id == "192.0.2.1:80_G0_current_temperature"
+    state = hass.states.get(legacy_entity.entity_id)
+    assert state is not None
+    assert float(state.state) == 20.5
+    current_temperature_entities = [
+        entity
+        for entity in er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+        if entity.unique_id.endswith("_current_temperature")
+    ]
+    assert len(current_temperature_entities) == 1

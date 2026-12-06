@@ -13,6 +13,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -49,41 +50,57 @@ LAST_SEEN_SENSOR = SensorEntityDescription(
 
 
 async def async_setup_entry(
-    _hass: HomeAssistant,
+    hass: HomeAssistant,
     entry: RothTouchlineConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up sensors for every zone, including zones that appear later."""
     coordinator = entry.runtime_data
     controller_id = entry.unique_id or entry.entry_id
-    known_zones: set[str] = set()
+    device_registry = dr.async_get(hass)
+    zone_names: dict[str, str] = {}
 
     @callback
-    def _async_add_new_zones() -> None:
-        new_zones = [
-            zone
-            for zone in coordinator.data.values()
-            if zone.zone_id not in known_zones
-        ]
-        if not new_zones:
-            return
-        known_zones.update(zone.zone_id for zone in new_zones)
-
+    def _async_sync_zones() -> None:
+        """Add sensors for new zones and follow room renames on the controller."""
         entities: list[RothTouchlineSensor] = []
-        for zone in new_zones:
-            entities.extend(
-                RothTouchlineTemperatureSensor(coordinator, controller_id, zone, desc)
-                for desc in TEMPERATURE_SENSORS
-            )
-            entities.append(
-                RothTouchlineLastSeenSensor(
-                    coordinator, controller_id, zone, LAST_SEEN_SENSOR
+        for zone in coordinator.data.values():
+            known_name = zone_names.get(zone.zone_id)
+            zone_names[zone.zone_id] = zone.name
+            if known_name is None:
+                entities.extend(
+                    RothTouchlineTemperatureSensor(
+                        coordinator, controller_id, zone, desc
+                    )
+                    for desc in TEMPERATURE_SENSORS
                 )
-            )
-        async_add_entities(entities)
+                entities.append(
+                    RothTouchlineLastSeenSensor(
+                        coordinator, controller_id, zone, LAST_SEEN_SENSOR
+                    )
+                )
+            elif known_name != zone.name and (
+                device := device_registry.async_get_device_by_identifier(
+                    _device_identifier(controller_id, zone.zone_id), entry.entry_id
+                )
+            ):
+                # A name set by the user (name_by_user) still takes precedence.
+                device_registry.async_update_device(device.id, name=_device_name(zone))
+        if entities:
+            async_add_entities(entities)
 
-    _async_add_new_zones()
-    entry.async_on_unload(coordinator.async_add_listener(_async_add_new_zones))
+    _async_sync_zones()
+    entry.async_on_unload(coordinator.async_add_listener(_async_sync_zones))
+
+
+def _device_identifier(controller_id: str, zone_id: str) -> tuple[str, str]:
+    """Return the device registry identifier of a zone."""
+    return (DOMAIN, f"{controller_id}_{zone_id}")
+
+
+def _device_name(zone: RothTouchlineZone) -> str:
+    """Return the default device name of a zone."""
+    return f"Roth Touchline {zone.name}"
 
 
 class RothTouchlineSensor(
@@ -107,8 +124,8 @@ class RothTouchlineSensor(
         self._zone_name = zone.name
         self._attr_unique_id = f"{controller_id}_{zone.zone_id}_{description.key}"
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, f"{controller_id}_{zone.zone_id}")},
-            name=f"Roth Touchline {zone.name}",
+            identifiers={_device_identifier(controller_id, zone.zone_id)},
+            name=_device_name(zone),
             manufacturer=MANUFACTURER,
             model=MODEL,
         )

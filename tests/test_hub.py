@@ -86,3 +86,13 @@ async def test_unrelated_xml_is_rejected() -> None:
 
     with pytest.raises(RothTouchlineCommunicationError):
         await hub.test_connection()
+
+
+async def test_controller_without_zones_is_valid() -> None:
+    """A controller that answers only the system status has no zones yet."""
+    session, _ = _session_with_response(
+        "<body><i><n>R0.SystemStatus</n><v>1</v></i></body>"
+    )
+    hub = RothTouchlineHub(session, "192.0.2.1", 80, max_zones=10)
+
+    assert await hub.get_zone_data() == {}

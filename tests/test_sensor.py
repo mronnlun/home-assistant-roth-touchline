@@ -4,6 +4,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
     CONF_HOST,
@@ -132,13 +133,16 @@ async def test_unchanged_temperature_keeps_state_object(
 ) -> None:
     """A poll that returns the same value doesn't create a new recorder row."""
     before = hass.states.get(CURRENT)
+    assert before is not None
+    reported_before = before.last_reported
 
     await _poll(hass, freezer)
 
+    # Home Assistant only refreshes last_reported in place when neither the
+    # state nor any attribute changed; any change creates a new State object.
     after = hass.states.get(CURRENT)
-    assert after is not None and before is not None
-    assert after.last_changed == before.last_changed
-    assert after.last_reported > before.last_reported
+    assert after is before
+    assert after.last_reported > reported_before
     assert "last_updated" not in after.attributes
 
 
@@ -192,11 +196,13 @@ async def test_new_zone_is_added(
     assert float(bedroom.state) == 18.25
 
 
-@pytest.mark.usefixtures("entry")
-async def test_zone_rename_updates_attribute(
-    hass: HomeAssistant, hub: AsyncMock, freezer: FrozenDateTimeFactory
+async def test_zone_rename_updates_device(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    hub: AsyncMock,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Renaming a room on the controller is reflected in the zone_name attribute."""
+    """Renaming a room on the controller renames its device and attribute."""
     hub.get_zone_data.return_value = {
         "G0": RothTouchlineZone(
             zone_id="G0",
@@ -207,4 +213,64 @@ async def test_zone_rename_updates_attribute(
     }
     await _poll(hass, freezer)
 
-    assert hass.states.get(CURRENT).attributes["zone_name"] == "Lounge"
+    state = hass.states.get(CURRENT)
+    assert state.attributes["zone_name"] == "Lounge"
+    assert state.attributes["friendly_name"] == (
+        "Roth Touchline Lounge Current temperature"
+    )
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, f"{entry.unique_id}_G0"), entry.entry_id
+    )
+    assert device.name == "Roth Touchline Lounge"
+    # Entity IDs are not renamed.
+    assert hass.states.get(CURRENT) is not None
+
+
+async def test_zone_rename_keeps_user_device_name(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    hub: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A device name chosen by the user wins over a rename on the controller."""
+    device_registry = dr.async_get(hass)
+    device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, f"{entry.unique_id}_G0"), entry.entry_id
+    )
+    device_registry.async_update_device(device.id, name_by_user="Den")
+
+    hub.get_zone_data.return_value = {
+        "G0": RothTouchlineZone("G0", "Lounge", 20.5, 21.0)
+    }
+    await _poll(hass, freezer)
+
+    assert hass.states.get(CURRENT).attributes["friendly_name"] == (
+        "Den Current temperature"
+    )
+
+
+async def test_controller_without_zones(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,  # pylint: disable=unused-argument
+    hub: AsyncMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A controller without reporting zones loads; zones are added once they appear."""
+    hub.get_zone_data.return_value = {}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_HOST: "192.0.2.1", CONF_PORT: 80},
+        unique_id="192.0.2.1:80",
+        version=2,
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.async_entity_ids("sensor") == []
+
+    hub.get_zone_data.return_value = {"G0": LIVING_ROOM}
+    await _poll(hass, freezer)
+
+    assert float(hass.states.get(CURRENT).state) == 20.5

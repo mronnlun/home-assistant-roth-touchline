@@ -51,9 +51,16 @@ class RothTouchlineHub:
             )
 
     async def get_zone_data(self) -> dict[str, RothTouchlineZone]:
-        """Read all zones in one request."""
+        """Read all zones in one request.
+
+        The system status is requested too, so a controller without any
+        reporting zones still returns a valid (empty) answer.
+        """
         values = await self._read_values(
-            RothTouchlineXMLParser.get_zone_request_items(self._max_zones)
+            [
+                *RothTouchlineXMLParser.get_zone_request_items(self._max_zones),
+                SYSTEM_STATUS_ITEM,
+            ]
         )
         return RothTouchlineXMLParser.extract_all_zone_data(values, self._max_zones)
 
