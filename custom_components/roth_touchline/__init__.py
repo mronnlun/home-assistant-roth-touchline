@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from homeassistant.config_entries import ConfigEntry
+from datetime import timedelta
+import logging
+
 from homeassistant.const import CONF_HOST, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -11,75 +13,87 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .const import (
     CONF_MAX_ZONES,
     CONF_UPDATE_INTERVAL,
+    CONFIG_ENTRY_VERSION,
     DEFAULT_MAX_ZONES,
+    DEFAULT_PORT,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
+    controller_unique_id,
 )
-from .coordinator import RothTouchlineDataUpdateCoordinator
+from .coordinator import RothTouchlineConfigEntry, RothTouchlineDataUpdateCoordinator
 from .hub import RothTouchlineHub
 
-PLATFORMS: list[Platform] = [
-    Platform.SENSOR,
-]
+_LOGGER = logging.getLogger(__name__)
+
+PLATFORMS: list[Platform] = [Platform.SENSOR]
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(
+    hass: HomeAssistant, entry: RothTouchlineConfigEntry
+) -> bool:
     """Set up Roth Touchline from a config entry."""
-    host = entry.data[CONF_HOST]
-    port = entry.data.get(CONF_PORT, 80)
-    max_zones = entry.data.get(CONF_MAX_ZONES, DEFAULT_MAX_ZONES)
-    update_interval = entry.data.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
-
-    hub = RothTouchlineHub(async_get_clientsession(hass), host, port, max_zones)
-
-    coordinator = RothTouchlineDataUpdateCoordinator(hass, entry, hub, update_interval)
+    hub = RothTouchlineHub(
+        async_get_clientsession(hass),
+        entry.data[CONF_HOST].strip(),
+        entry.data.get(CONF_PORT, DEFAULT_PORT),
+        entry.data.get(CONF_MAX_ZONES, DEFAULT_MAX_ZONES),
+    )
+    coordinator = RothTouchlineDataUpdateCoordinator(
+        hass,
+        entry,
+        hub,
+        timedelta(
+            seconds=entry.data.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
+        ),
+    )
     await coordinator.async_config_entry_first_refresh()
 
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = {
-        "hub": hub,
-        "coordinator": coordinator,
-        "controller_id": entry.unique_id or entry.entry_id,
-    }
-
+    entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(
+    hass: HomeAssistant, entry: RothTouchlineConfigEntry
+) -> bool:
+    """Unload a config entry."""
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_migrate_entry(
+    hass: HomeAssistant, entry: RothTouchlineConfigEntry
+) -> bool:
+    """Migrate an older config entry to the current version."""
+    if entry.version > CONFIG_ENTRY_VERSION:
+        # Entry was created by a newer release; refuse instead of guessing.
+        return False
+
+    if entry.version == 1:
+        _migrate_v1_identifiers(hass, entry)
 
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload a config entry."""
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id)
+def _migrate_v1_identifiers(
+    hass: HomeAssistant, entry: RothTouchlineConfigEntry
+) -> None:
+    """Prefix version 1 entity and device identifiers with the controller identity.
 
-    return unload_ok
-
-
-async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload config entry."""
-    await async_unload_entry(hass, entry)
-    await async_setup_entry(hass, entry)
-
-
-async def async_migrate_entry(  # pylint: disable=too-many-locals
-    hass: HomeAssistant, entry: ConfigEntry
-) -> bool:
-    """Migrate legacy identifiers to include the controller identity."""
-    if entry.version != 1:
-        return True
-
-    host = entry.data[CONF_HOST].strip().lower()
-    port = entry.data.get(CONF_PORT, 80)
-    controller_id = f"{host}:{port}"
+    Version 1 identifiers only contained the zone (``G0``), which collided when
+    more than one controller was configured.
+    """
+    controller_id = controller_unique_id(
+        entry.data[CONF_HOST], entry.data.get(CONF_PORT, DEFAULT_PORT)
+    )
 
     entity_registry = er.async_get(hass)
     legacy_prefix = f"{DOMAIN}_"
     for entity in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
         if entity.platform != DOMAIN or not entity.unique_id.startswith(legacy_prefix):
             continue
-
-        zone_and_type = entity.unique_id.removeprefix(legacy_prefix)
-        zone_id, separator, sensor_type = zone_and_type.partition("_")
+        zone_id, separator, sensor_type = entity.unique_id.removeprefix(
+            legacy_prefix
+        ).partition("_")
         if separator and zone_id.startswith("G"):
             entity_registry.async_update_entity(
                 entity.entity_id,
@@ -95,12 +109,13 @@ async def async_migrate_entry(  # pylint: disable=too-many-locals
         }
         if not legacy_identifiers:
             continue
-
         new_identifiers = set(device.identifiers) - legacy_identifiers
         new_identifiers.update(
             (DOMAIN, f"{controller_id}_{zone_id}") for _, zone_id in legacy_identifiers
         )
         device_registry.async_update_device(device.id, new_identifiers=new_identifiers)
 
-    hass.config_entries.async_update_entry(entry, unique_id=controller_id, version=2)
-    return True
+    hass.config_entries.async_update_entry(
+        entry, unique_id=controller_id, version=CONFIG_ENTRY_VERSION
+    )
+    _LOGGER.debug("Migrated config entry %s to version 2", entry.entry_id)

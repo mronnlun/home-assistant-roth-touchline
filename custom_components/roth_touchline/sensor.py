@@ -1,158 +1,187 @@
-"""Sensor platform for Roth Touchline integration."""
+"""Sensor platform for the Roth Touchline integration."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-import logging
+from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
+    SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, MODEL, SENSOR_TYPES
-from .coordinator import RothTouchlineDataUpdateCoordinator
+from .const import DOMAIN, MANUFACTURER, MODEL
+from .coordinator import RothTouchlineConfigEntry, RothTouchlineDataUpdateCoordinator
+from .xml_parser import RothTouchlineZone
 
-_LOGGER = logging.getLogger(__name__)
+# Each key is also the name of the RothTouchlineZone attribute holding the value.
+TEMPERATURE_SENSORS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
+        key="current_temperature",
+        translation_key="current_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+    ),
+    SensorEntityDescription(
+        key="target_temperature",
+        translation_key="target_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+        suggested_display_precision=1,
+    ),
+)
+
+LAST_SEEN_SENSOR = SensorEntityDescription(
+    key="last_seen",
+    translation_key="last_seen",
+    device_class=SensorDeviceClass.TIMESTAMP,
+)
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    config_entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: RothTouchlineConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up Roth Touchline sensor platform."""
-    coordinator: RothTouchlineDataUpdateCoordinator = hass.data[DOMAIN][
-        config_entry.entry_id
-    ]["coordinator"]
-    controller_id: str = hass.data[DOMAIN][config_entry.entry_id]["controller_id"]
+    """Set up sensors for every zone, including zones that appear later."""
+    coordinator = entry.runtime_data
+    controller_id = entry.unique_id or entry.entry_id
+    device_registry = dr.async_get(hass)
+    zone_names: dict[str, str] = {}
 
-    entities = []
-    for zone_id, zone_data in coordinator.data.items():
-        for sensor_type, sensor_config in SENSOR_TYPES.items():
-            # Always create last_seen sensor, and create others only if data exists
-            if sensor_type == "last_seen" or sensor_type in zone_data:
+    @callback
+    def _async_sync_zones() -> None:
+        """Add sensors for new zones and follow room renames on the controller."""
+        entities: list[RothTouchlineSensor] = []
+        for zone in coordinator.data.values():
+            known_name = zone_names.get(zone.zone_id)
+            zone_names[zone.zone_id] = zone.name
+            if known_name is None:
+                entities.extend(
+                    RothTouchlineTemperatureSensor(
+                        coordinator, controller_id, zone, desc
+                    )
+                    for desc in TEMPERATURE_SENSORS
+                )
                 entities.append(
-                    RothTouchlineSensor(
-                        coordinator=coordinator,
-                        controller_id=controller_id,
-                        zone_id=zone_id,
-                        zone_data=zone_data,
-                        sensor_type=sensor_type,
-                        sensor_config=sensor_config,
+                    RothTouchlineLastSeenSensor(
+                        coordinator, controller_id, zone, LAST_SEEN_SENSOR
                     )
                 )
+            elif known_name != zone.name and (
+                device := device_registry.async_get_device_by_identifier(
+                    _device_identifier(controller_id, zone.zone_id), entry.entry_id
+                )
+            ):
+                # A name set by the user (name_by_user) still takes precedence.
+                device_registry.async_update_device(device.id, name=_device_name(zone))
+        if entities:
+            async_add_entities(entities)
 
-    async_add_entities(entities)
+    _async_sync_zones()
+    entry.async_on_unload(coordinator.async_add_listener(_async_sync_zones))
+
+
+def _device_identifier(controller_id: str, zone_id: str) -> tuple[str, str]:
+    """Return the device registry identifier of a zone."""
+    return (DOMAIN, f"{controller_id}_{zone_id}")
+
+
+def _device_name(zone: RothTouchlineZone) -> str:
+    """Return the default device name of a zone."""
+    return f"Roth Touchline {zone.name}"
 
 
 class RothTouchlineSensor(
     CoordinatorEntity[RothTouchlineDataUpdateCoordinator], SensorEntity
 ):
-    """Representation of a Roth Touchline sensor."""
+    """Base class for a sensor that belongs to one zone."""
+
+    _attr_has_entity_name = True
 
     def __init__(
         self,
-        *,
         coordinator: RothTouchlineDataUpdateCoordinator,
         controller_id: str,
-        zone_id: str,
-        zone_data: dict[str, Any],
-        sensor_type: str,
-        sensor_config: dict[str, Any],
+        zone: RothTouchlineZone,
+        description: SensorEntityDescription,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
-        self._controller_id = controller_id
-        self._zone_id = zone_id
-        self._sensor_type = sensor_type
-        self._sensor_config = sensor_config
-
-        zone_name = zone_data.get("name", zone_id)
-        self._attr_unique_id = f"{controller_id}_{zone_id}_{sensor_type}"
-        self._attr_name = f"Roth Touchline {zone_name} {sensor_config['name']}"
-
-        # Set sensor attributes
-        self._attr_native_unit_of_measurement = sensor_config.get("unit")
-        self._attr_icon = sensor_config.get("icon")
-
-        device_class = sensor_config.get("device_class")
-        if device_class == "temperature":
-            self._attr_device_class = SensorDeviceClass.TEMPERATURE
-        elif device_class == "timestamp":
-            self._attr_device_class = SensorDeviceClass.TIMESTAMP
-
-        state_class = sensor_config.get("state_class")
-        if state_class == "measurement":
-            self._attr_state_class = SensorStateClass.MEASUREMENT
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return device information."""
-        return DeviceInfo(
-            identifiers={(DOMAIN, f"{self._controller_id}_{self._zone_id}")},
-            name=f"Roth Touchline Zone {self._zone_id}",
+        self.entity_description = description
+        self._zone_id = zone.zone_id
+        self._zone_name = zone.name
+        self._attr_unique_id = f"{controller_id}_{zone.zone_id}_{description.key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={_device_identifier(controller_id, zone.zone_id)},
+            name=_device_name(zone),
             manufacturer=MANUFACTURER,
             model=MODEL,
         )
 
     @property
-    def native_value(self) -> float | int | str | datetime | None:
-        """Return the state of the sensor."""
-        zone_data = self.coordinator.data.get(self._zone_id, {})
-        value = zone_data.get(self._sensor_type)
-
-        # For timestamp sensors, ensure we return a timezone-aware datetime object
-        if self._sensor_type == "last_seen":
-            if isinstance(value, datetime):
-                # If datetime is naive, assume it's UTC
-                if value.tzinfo is None:
-                    return value.replace(tzinfo=UTC)
-                return value
-            if isinstance(value, str):
-                try:
-                    # Handle different string formats
-                    if value.endswith("Z"):
-                        # ISO format with Z suffix
-                        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-                    elif "+" in value or value.endswith("+00:00"):
-                        # ISO format with timezone offset
-                        dt = datetime.fromisoformat(value)
-                    else:
-                        # Naive datetime string - assume UTC
-                        dt = datetime.fromisoformat(value)
-                        dt = dt.replace(tzinfo=UTC)
-
-                    # Ensure result has timezone info
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=UTC)
-                    return dt
-                except (ValueError, AttributeError) as e:
-                    _LOGGER.warning("Failed to parse timestamp '%s': %s", value, e)
-                    return None
-            return None
-
-        return value
+    def _zone(self) -> RothTouchlineZone | None:
+        """Return the zone's latest values, if the last poll included it."""
+        return self.coordinator.data.get(self._zone_id)
 
     @property
-    def extra_state_attributes(self) -> dict[str, Any] | None:
-        """Return additional state attributes for temperature logging."""
-        zone_data = self.coordinator.data.get(self._zone_id, {})
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return static zone details.
 
-        return {
-            "zone_id": self._zone_id,
-            "zone_name": zone_data.get("name", self._zone_id),
-            "last_updated": zone_data.get("timestamp"),
-        }
+        Only values that rarely change belong here: every attribute change
+        makes the recorder store a new row.
+        """
+        return {"zone_id": self._zone_id, "zone_name": self._zone_name}
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        """Handle updated data from the coordinator."""
-        self.async_write_ha_state()
+        """Track renames made on the controller, then write the new state."""
+        if (zone := self._zone) is not None:
+            self._zone_name = zone.name
+        super()._handle_coordinator_update()
+
+
+class RothTouchlineTemperatureSensor(RothTouchlineSensor):
+    """Current or target temperature of a zone."""
+
+    @property
+    def available(self) -> bool:
+        """Return True when the last poll succeeded and included this zone."""
+        return super().available and self._zone is not None
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the temperature in degrees Celsius."""
+        if (zone := self._zone) is None:
+            return None
+        value: float | None = getattr(zone, self.entity_description.key)
+        return value
+
+
+class RothTouchlineLastSeenSensor(RothTouchlineSensor):
+    """When the controller last reported values for a zone.
+
+    Stays available while the controller is unreachable so it shows how long
+    the zone has been silent.
+    """
+
+    @property
+    def available(self) -> bool:
+        """Return True once the zone has reported at least once."""
+        return self._zone_id in self.coordinator.last_seen
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return when the zone last reported values."""
+        return self.coordinator.last_seen.get(self._zone_id)
