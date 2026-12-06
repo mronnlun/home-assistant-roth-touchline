@@ -6,10 +6,10 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.roth_touchline.config_flow import (
     CannotConnect,
-    InvalidAuth,
     validate_input,
 )
 from custom_components.roth_touchline.const import (
@@ -19,6 +19,7 @@ from custom_components.roth_touchline.const import (
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
 )
+from custom_components.roth_touchline.hub import RothTouchlineCommunicationError
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
@@ -83,28 +84,6 @@ async def test_form_cannot_connect(hass: HomeAssistant) -> None:
     assert result2["errors"] == {"base": "cannot_connect"}
 
 
-async def test_form_invalid_auth(hass: HomeAssistant) -> None:
-    """Test we handle invalid auth error."""
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
-
-    with patch(
-        "custom_components.roth_touchline.config_flow.validate_input",
-        side_effect=InvalidAuth,
-    ):
-        result2 = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {
-                CONF_HOST: "192.168.1.100",
-                CONF_PORT: 80,
-            },
-        )
-
-    assert result2["type"] == "form"
-    assert result2["errors"] == {"base": "invalid_auth"}
-
-
 async def test_form_unknown_error(hass: HomeAssistant) -> None:
     """Test we handle unknown error."""
     result = await hass.config_entries.flow.async_init(
@@ -145,7 +124,7 @@ async def test_validate_input_uses_shared_session(hass: HomeAssistant) -> None:
             "custom_components.roth_touchline.config_flow.RothTouchlineHub"
         ) as hub_class,
     ):
-        hub_class.return_value.test_connection = AsyncMock(return_value=True)
+        hub_class.return_value.test_connection = AsyncMock(return_value=None)
 
         await validate_input(hass, data)
 
@@ -185,3 +164,82 @@ async def test_form_validates_real_http_response(
 
     assert result["type"] == "create_entry"
     assert aioclient_mock.call_count == 1
+
+
+async def test_already_configured_aborts_before_connecting(hass: HomeAssistant) -> None:
+    """A controller that is already set up is rejected without contacting it."""
+    MockConfigEntry(domain=DOMAIN, unique_id="192.168.1.100:80", version=2).add_to_hass(
+        hass
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    with patch(
+        "custom_components.roth_touchline.config_flow.validate_input"
+    ) as validate:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: " 192.168.1.100 ", CONF_PORT: 80}
+        )
+
+    assert result["type"] == "abort"
+    assert result["reason"] == "already_configured"
+    validate.assert_not_called()
+
+
+async def test_host_is_stripped(hass: HomeAssistant) -> None:
+    """Surrounding whitespace is removed before the host is stored."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    with (
+        patch(
+            "custom_components.roth_touchline.config_flow.validate_input",
+            return_value={"title": "Roth Touchline (192.168.1.100)"},
+        ),
+        patch("custom_components.roth_touchline.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: "  192.168.1.100 ", CONF_PORT: 80}
+        )
+
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_HOST] == "192.168.1.100"
+    assert result["result"].unique_id == "192.168.1.100:80"
+
+
+async def test_validate_input_reports_communication_errors(
+    hass: HomeAssistant,
+) -> None:
+    """Controller communication failures become a cannot_connect error."""
+    data = {
+        CONF_HOST: "192.168.1.100",
+        CONF_PORT: 80,
+        CONF_MAX_ZONES: DEFAULT_MAX_ZONES,
+        CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
+    }
+
+    with patch(
+        "custom_components.roth_touchline.config_flow.RothTouchlineHub"
+    ) as hub_class:
+        hub_class.return_value.test_connection = AsyncMock(
+            side_effect=RothTouchlineCommunicationError("offline")
+        )
+        with pytest.raises(CannotConnect):
+            await validate_input(hass, data)
+
+
+async def test_form_rejects_http_error(hass: HomeAssistant, aioclient_mock) -> None:
+    """A host that answers with an HTTP error is reported as cannot_connect."""
+    aioclient_mock.post("http://192.168.1.100:80/cgi-bin/ILRReadValues.cgi", status=500)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "192.168.1.100", CONF_PORT: 80}
+    )
+
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "cannot_connect"}

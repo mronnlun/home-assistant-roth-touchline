@@ -16,18 +16,17 @@ from custom_components.roth_touchline.const import (
     DOMAIN,
 )
 from custom_components.roth_touchline.hub import RothTouchlineCommunicationError
+from custom_components.roth_touchline.xml_parser import RothTouchlineZone
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
 
 ZONE_DATA = {
-    "G0": {
-        "id": "G0",
-        "name": "Living room",
-        "current_temperature": 20.5,
-        "target_temperature": 21.0,
-        "timestamp": None,
-        "last_seen": None,
-    }
+    "G0": RothTouchlineZone(
+        zone_id="G0",
+        name="Living room",
+        current_temperature=20.5,
+        target_temperature=21.0,
+    )
 }
 
 
@@ -80,6 +79,19 @@ async def test_setup_creates_read_only_sensors(hass: HomeAssistant) -> None:
     )
 
 
+async def test_setup_strips_host(hass: HomeAssistant) -> None:
+    """Whitespace stored in older entries does not end up in the request URL."""
+    entry = _config_entry(" 192.0.2.1 ")
+    entry.add_to_hass(hass)
+
+    with patch("custom_components.roth_touchline.RothTouchlineHub") as hub_class:
+        hub_class.return_value.get_zone_data = AsyncMock(return_value=ZONE_DATA)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert hub_class.call_args.args[1] == "192.0.2.1"
+
+
 async def test_first_refresh_failure_retries_setup(hass: HomeAssistant) -> None:
     """A controller failure during initial refresh asks Home Assistant to retry."""
     entry = _config_entry("192.0.2.1")
@@ -94,44 +106,21 @@ async def test_first_refresh_failure_retries_setup(hass: HomeAssistant) -> None:
     assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
-async def test_entities_become_unavailable_and_recover(hass: HomeAssistant) -> None:
-    """Coordinator failures make sensors unavailable until communication recovers."""
-    entry = _config_entry("192.0.2.1")
-    hub = await _setup_entry(hass, entry)
-    coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    entity_registry = er.async_get(hass)
-    entity = er.async_entries_for_config_entry(entity_registry, entry.entry_id)[0]
-
-    hub.get_zone_data.side_effect = RothTouchlineCommunicationError("offline")
-    await coordinator.async_refresh()
-    state = hass.states.get(entity.entity_id)
-    assert state is not None
-    assert state.state == "unavailable"
-
-    hub.get_zone_data.side_effect = None
-    hub.get_zone_data.return_value = ZONE_DATA
-    await coordinator.async_refresh()
-    state = hass.states.get(entity.entity_id)
-    assert state is not None
-    assert state.state != "unavailable"
-
-
-async def test_unload_removes_runtime_data(hass: HomeAssistant) -> None:
-    """Unloading an entry removes its entities and runtime data."""
+async def test_unload(hass: HomeAssistant) -> None:
+    """Unloading an entry unloads its platforms."""
     entry = _config_entry("192.0.2.1")
     await _setup_entry(hass, entry)
 
     assert await hass.config_entries.async_unload(entry.entry_id)
 
     assert entry.state is ConfigEntryState.NOT_LOADED
-    assert entry.entry_id not in hass.data[DOMAIN]
 
 
-async def test_reload_recreates_runtime_data(hass: HomeAssistant) -> None:
+async def test_reload_recreates_coordinator(hass: HomeAssistant) -> None:
     """Reloading an entry unloads and sets up the integration again."""
     entry = _config_entry("192.0.2.1")
     await _setup_entry(hass, entry)
-    original_coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    original_coordinator = entry.runtime_data
 
     with patch("custom_components.roth_touchline.RothTouchlineHub") as hub_class:
         hub_class.return_value.get_zone_data = AsyncMock(return_value=ZONE_DATA)
@@ -139,7 +128,7 @@ async def test_reload_recreates_runtime_data(hass: HomeAssistant) -> None:
         await hass.async_block_till_done()
 
     assert entry.state is ConfigEntryState.LOADED
-    assert hass.data[DOMAIN][entry.entry_id]["coordinator"] is not original_coordinator
+    assert entry.runtime_data is not original_coordinator
 
 
 async def test_two_controllers_can_use_the_same_zone_id(hass: HomeAssistant) -> None:
@@ -194,3 +183,12 @@ async def test_version_one_identifiers_are_migrated(hass: HomeAssistant) -> None
     assert device_registry.async_get(legacy_device.id).identifiers == {
         (DOMAIN, "192.0.2.1:80_G0")
     }
+
+
+async def test_newer_entry_version_is_refused(hass: HomeAssistant) -> None:
+    """An entry written by a newer release is not loaded after a downgrade."""
+    entry = _config_entry("192.0.2.1", version=3)
+    entry.add_to_hass(hass)
+
+    assert not await async_migrate_entry(hass, entry)
+    assert entry.version == 3

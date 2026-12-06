@@ -1,0 +1,42 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to a Roth Touchline controller",
+        "description": "Enter the address of the Touchline controller on your network. Temperatures are read only; nothing is changed on the controller.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "max_zones": "Maximum number of zones",
+          "update_interval": "Update interval (seconds)"
+        },
+        "data_description": {
+          "host": "IP address or host name of the Touchline controller.",
+          "port": "HTTP port of the controller. Usually 80.",
+          "max_zones": "Zones G0 up to this number are polled (1-20). Zones that don't report are ignored.",
+          "update_interval": "How often temperatures are read, between 30 and 3600 seconds. Default is 300 (5 minutes)."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "unknown": "Unexpected error"
+    },
+    "abort": {
+      "already_configured": "Device is already configured"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "current_temperature": {
+        "name": "Current temperature"
+      },
+      "target_temperature": {
+        "name": "Target temperature"
+      },
+      "last_seen": {
+        "name": "Last seen"
+      }
+    }
+  }
+}

@@ -10,38 +10,47 @@ Example: python tester.py 192.168.0.104 80 10
 """
 
 import asyncio
+import importlib.util
+from pathlib import Path
 import sys
 import time
-from typing import Optional
 
 import aiohttp
 
-# Import our XML parser from the integration
-from custom_components.roth_touchline.xml_parser import RothTouchlineXMLParser
+
+def _load_protocol_module():
+    """Load the integration's protocol module without importing Home Assistant.
+
+    Importing ``custom_components.roth_touchline.xml_parser`` normally would run
+    the package ``__init__``, which needs Home Assistant installed.
+    """
+    path = (
+        Path(__file__).parent / "custom_components" / "roth_touchline" / "xml_parser.py"
+    )
+    spec = importlib.util.spec_from_file_location("roth_touchline_protocol", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # needed for dataclasses
+    spec.loader.exec_module(module)
+    return module
+
+
+protocol = _load_protocol_module()
+RothTouchlineXMLParser = protocol.RothTouchlineXMLParser
 
 
 class RothTouchlineTester:
     """Standalone tester for Roth Touchline XML API."""
 
-    def __init__(self, host: str, port: int = 80, max_zones: int = 7):
+    def __init__(self, host: str, port: int = 80, max_zones: int = 10):
         """Initialize the tester."""
         self.host = host
         self.port = port
         self.max_zones = max_zones
         self.base_url = f"http://{host}:{port}"
-        self.endpoint = "/cgi-bin/ILRReadValues.cgi"
+        self.endpoint = protocol.ENDPOINT_PATH
         self.timeout = 10
-
-    def get_headers(self) -> dict[str, str]:
-        """Get the required headers for Roth Touchline requests."""
-        return {
-            "Accept-Language": "*",
-            "Content-Type": "text/xml",
-            "User-Agent": "SpiderControl/1.0 (iniNet-Solutions GmbH)",
-            "Cache-Control": "no-cache",
-            "Pragma": "no-cache",
-            "Accept": "text/html, image/gif, image/jpeg, *; q = .2, */*; q=.2",
-        }
 
     async def test_basic_connection(self) -> bool:
         """Test basic HTTP connectivity to the device."""
@@ -55,7 +64,7 @@ class RothTouchlineTester:
                             f"   ✅ Connected successfully (status {response.status})"
                         )
                         return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(f"   ❌ Connection timeout after {self.timeout} seconds")
             return False
         except aiohttp.ClientError as err:
@@ -65,21 +74,16 @@ class RothTouchlineTester:
             print(f"   ❌ Unexpected error: {err}")
             return False
 
-    async def test_xml_api(self, zones_to_test: list[str] = None) -> Optional[str]:
+    async def test_xml_api(self, zones_to_test: list[str] | None = None) -> str | None:
         """Test the XML API with temperature requests."""
         if zones_to_test is None:
             zones_to_test = [f"G{i}" for i in range(self.max_zones)]
 
         # Create XML request using integration's parser
-        request_items = []
-        for zone in zones_to_test:
-            zone_num = zone.replace("G", "")
-            request_items.extend(
-                [f"G{zone_num}.RaumTemp", f"G{zone_num}.SollTemp", f"G{zone_num}.name"]
-            )
-
-        # Add system status
-        request_items.append("R0.SystemStatus")
+        request_items = [
+            f"{zone}.{item}" for zone in zones_to_test for item in protocol.ZONE_ITEMS
+        ]
+        request_items.append(protocol.SYSTEM_STATUS_ITEM)
 
         xml_body = RothTouchlineXMLParser.create_request_xml(request_items)
 
@@ -94,7 +98,7 @@ class RothTouchlineTester:
                     async with session.post(
                         f"{self.base_url}{self.endpoint}",
                         data=xml_body,
-                        headers=self.get_headers(),
+                        headers=protocol.REQUEST_HEADERS,
                     ) as response:
 
                         print(f"📊 Response Status: {response.status}")
@@ -114,7 +118,7 @@ class RothTouchlineTester:
                         print(f"Error response: {error_text}")
                         return None
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(f"❌ Request timeout after {self.timeout} seconds")
             return None
         except aiohttp.ClientError as err:
@@ -158,18 +162,14 @@ class RothTouchlineTester:
 
         # Try to extract zone information
         print("🏠 Extracting zone information...")
-        zones = RothTouchlineXMLParser.get_available_zones(values, self.max_zones)
+        zones = RothTouchlineXMLParser.extract_all_zone_data(values, self.max_zones)
 
         if zones:
             print(f"✅ Found {len(zones)} zones:")
-            for zone in zones:
-                zone_data = RothTouchlineXMLParser.extract_zone_data(values, zone["id"])
-                print(f"   Zone {zone['id']} ({zone['name']}):")
-                current = zone_data.get("current_temperature", "N/A")
-                print(f"     Current temp: {current}°C")
-                print(
-                    f"     Target temp:  {zone_data.get('target_temperature', 'N/A')}°C"
-                )
+            for zone in zones.values():
+                print(f"   Zone {zone.zone_id} ({zone.name}):")
+                print(f"     Current temp: {zone.current_temperature}°C")
+                print(f"     Target temp:  {zone.target_temperature}°C")
         else:
             print("❌ No zones detected")
 
@@ -218,7 +218,7 @@ async def main():
 
     host = sys.argv[1]
     port = 80
-    max_zones = 7
+    max_zones = 10
 
     if len(sys.argv) >= 3:
         try:

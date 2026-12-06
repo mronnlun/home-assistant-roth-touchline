@@ -35,6 +35,7 @@ jobs:
           python -m json.tool hacs.json > /dev/null
           python -m json.tool custom_components/roth_touchline/manifest.json > /dev/null
           python -m json.tool custom_components/roth_touchline/strings.json > /dev/null
+          python -m json.tool custom_components/roth_touchline/translations/en.json > /dev/null
 
       - name: Validate HACS repository
         uses: hacs/action@main
