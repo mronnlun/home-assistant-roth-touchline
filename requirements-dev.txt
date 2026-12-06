@@ -1,8 +1,8 @@
 -r requirements.txt
-pytest-homeassistant-custom-component==0.13.346
-black==26.5.1
-flake8==7.3.0
-isort==8.0.1
-mypy==2.2.0
-pylint==4.0.6
-pre-commit==4.6.0
+pytest-homeassistant-custom-component==0.13.375
+black==26.12.0
+flake8==7.5.0
+isort==9.0.2
+mypy==2.4.1
+pylint==4.1.5
+pre-commit==4.7.0
